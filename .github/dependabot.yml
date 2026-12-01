@@ -10,6 +10,10 @@ updates:
       - dependency-name: "datafusion*"
       - dependency-name: "object_store*"
       - dependency-name: "parquet"
+      # ATIF and XML dependencies are updated manually.
+      - dependency-name: "atif-arrow"
+      - dependency-name: "atif-io"
+      - dependency-name: "xml-arrow"
     groups:
       rust-dependencies:
         patterns:
