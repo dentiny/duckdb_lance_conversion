@@ -12,38 +12,38 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
-atif-arrow = "0.5.0"
-atif-io = "0.5.0"
-arrow-array = { version = "58", features = ["ffi"] }
-arrow-cast = "58"
-arrow-schema = { version = "58", features = ["ffi"] }
+atif-arrow = "0.6.0"
+atif-io = "0.6.0"
+arrow-array = { version = "59.2.0", features = ["ffi"] }
+arrow-cast = "59.2.0"
+arrow-schema = { version = "59.2.0", features = ["ffi"] }
 bytes = "1"
 base64 = "0.23"
-datafusion-physical-plan = "54"
+datafusion-physical-plan = "55.0.0"
 futures = "0.3"
 flate2 = { version = "1", default-features = false, features = ["zlib-ng"] }
-lance = { version = "=14.0.3", default-features = false }
-lance-index = { version = "=14.0.3" }
-lance-io = { version = "=14.0.3", default-features = false }
-lance-linalg = { version = "=14.0.3" }
-object_store = "0.14"
-object_store_opendal = "0.60"
-opendal = { version = "0.59.3", default-features = false, features = ["executors-tokio", "http-transport-reqwest", "layers-retry", "layers-timeout", "services-fs", "services-hf", "services-http", "services-s3"] }
-opendal-http-transport-reqwest = "0.59"
-parquet = { version = "58", features = ["arrow", "arrow_canonical_extension_types", "async"] }
+lance = { version = "=15.0.0", default-features = false }
+lance-index = { version = "=15.0.0" }
+lance-io = { version = "=15.0.0", default-features = false }
+lance-linalg = { version = "=15.0.0" }
+object_store = "0.14.2"
+object_store_opendal = "0.60.5"
+opendal = { version = "0.59.5", default-features = false, features = ["executors-tokio", "http-transport-reqwest", "layers-retry", "layers-timeout", "services-fs", "services-hf", "services-http", "services-s3"] }
+opendal-http-transport-reqwest = "0.59.5"
+parquet = { version = "59.2.0", features = ["arrow", "arrow_canonical_extension_types", "async"] }
 percent-encoding = "2"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "fs", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 warc-rs = "0.3.2"
-xml-arrow = "0.3.0"
+xml-arrow = "0.4.0"
 
 [dev-dependencies]
 png = "0.18"
 hound = "3.5"
 tokio = { version = "1", features = ["io-util", "macros"] }
-arrow-select = "58"
+arrow-select = "59.2.0"
 tempfile = "3"
 
 [profile.dev]
