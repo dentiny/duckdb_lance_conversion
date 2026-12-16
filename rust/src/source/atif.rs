@@ -41,7 +41,7 @@ fn input_format(path: &str, format: Option<&str>) -> Result<InputFormat> {
     }
 }
 
-type RemoteMediaReader = Arc<dyn Fn(&str) -> Result<Vec<u8>> + Send + Sync>;
+type RemoteMediaReader = Arc<dyn Fn(&str) -> Result<Option<Vec<u8>>> + Send + Sync>;
 
 pub struct AtifSource {
     pub(crate) remote_media: Option<RemoteMediaReader>,

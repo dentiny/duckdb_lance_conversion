@@ -254,10 +254,10 @@ Invalid trajectories fail the scan with the source and one-based record index.
 MIME types and durations are retained. `raw_json` preserves the input references;
 embedded subagent trajectories remain opaque JSON.
 
-Load `httpfs` before binding `read_atif` to read remote media through DuckDB.
-For example, a local trajectory can reference `s3://images/frame.png` and
-a signed HTTPS audio URL. DuckDB selects secrets for each resolved media URI.
-Without `httpfs`, OpenDAL handles the original supported paths. Relative
+Load the DuckDB filesystem extension for the media URIs before reading.
+For example, use `httpfs` for S3, GCS and HTTP(S), or `azure` for Azure storage.
+A local trajectory may mix providers. DuckDB selects secrets per resolved URI.
+If a provider is absent, OpenDAL can still read its supported paths. Relative
 references resolve against the trajectory. Remote trajectories may only
 reference their own origin or inline data. Queries excluding `steps` skip media I/O.
 

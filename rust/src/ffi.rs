@@ -747,7 +747,7 @@ impl Drop for LanceAtifMediaReader {
     }
 }
 
-pub struct LanceAtifMediaBuffer(Result<Vec<u8>>);
+pub struct LanceAtifMediaBuffer(Result<Option<Vec<u8>>>);
 
 #[no_mangle]
 pub unsafe extern "C" fn lance_atif_media_buffer(
@@ -761,7 +761,7 @@ pub unsafe extern "C" fn lance_atif_media_buffer(
     }
     bytes.resize(size, 0);
     let data = bytes.as_mut_ptr();
-    (*buffer).0 = Ok(bytes);
+    (*buffer).0 = Ok(Some(bytes));
     data
 }
 
@@ -801,7 +801,7 @@ pub unsafe extern "C" fn lance_atif_open(
                 let media = media.clone();
                 source.remote_media = Some(Arc::new(move |uri| {
                     let uri = CString::new(uri).map_err(|_| Error::message("invalid media URI"))?;
-                    let mut buffer = LanceAtifMediaBuffer(Ok(Vec::new()));
+                    let mut buffer = LanceAtifMediaBuffer(Ok(None));
                     unsafe { read(media.context, uri.as_ptr(), &mut buffer) };
                     buffer.0
                 }));

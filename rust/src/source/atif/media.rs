@@ -15,7 +15,7 @@ use url::Url;
 use crate::atif::{ContentType, StoragePolicy, SOURCE_TYPE, STORAGE_POLICY};
 use crate::error::ResultExt;
 use crate::source::{read_object, ReadMetrics};
-use crate::storage::InputFile;
+use crate::storage::{InputFile, OpendalStoreProvider};
 use crate::{Error, OpendalConfig, Result, S3StorageConfig};
 
 /// Each Arrow struct row is one ContentPart with its own concrete type.
@@ -82,7 +82,7 @@ fn resolve_uri(document: &str, reference: &str) -> Result<String> {
         return Ok(reference.to_owned());
     }
     if let Ok(base) = Url::parse(document) {
-        if matches!(base.scheme(), "s3" | "http" | "https") {
+        if base.has_host() && base.scheme() != "file" {
             let target = base.join(reference)?;
             if target.scheme() != base.scheme()
                 || target.host_str() != base.host_str()
@@ -107,7 +107,7 @@ fn resolve_uri(document: &str, reference: &str) -> Result<String> {
                 .map(|path| path.to_string_lossy().into_owned())
                 .map_err(|_| Error::message("invalid ATIF media file URI"));
         }
-        if matches!(url.scheme(), "s3" | "http" | "https") {
+        if url.has_host() {
             return Ok(url.to_string());
         }
         return Err(Error::message(format!(
@@ -150,29 +150,33 @@ impl MediaResolver {
         if uri.starts_with("data:") {
             return decode_data_uri(uri);
         }
-        let http = uri.starts_with("http://") || uri.starts_with("https://");
-        if http || uri.starts_with("s3://") {
+        let remote = Url::parse(uri).ok().filter(Url::has_host);
+        if let Some(url) = &remote {
             if let Some(read) = &self.remote_media {
                 let read = read.clone();
                 let uri = uri.to_owned();
-                let bytes = tokio::task::spawn_blocking(move || read(&uri))
+                let result = tokio::task::spawn_blocking(move || read(&uri))
                     .await
                     .map_err(|err| Error::message(format!("ATIF media task: {err}")))??;
-                self.metrics.add_total_bytes(bytes.len() as u64);
-                self.metrics.add_bytes_read(bytes.len());
-                return Ok(bytes);
+                if let Some(bytes) = result {
+                    self.metrics.add_total_bytes(bytes.len() as u64);
+                    self.metrics.add_bytes_read(bytes.len());
+                    return Ok(bytes);
+                }
+            }
+            // OpenDAL otherwise treats unknown schemes as local paths.
+            if url.query().is_some() || !OpendalStoreProvider::SCHEMES.contains(&url.scheme()) {
+                return Err(Error::message(format!(
+                    "load the DuckDB filesystem extension for {} media",
+                    url.scheme()
+                )));
             }
         }
-        if http && uri.contains('?') {
-            return Err(Error::message(
-                "HTTP media with a query string requires httpfs",
-            ));
-        }
-        let input = InputFile::open(
-            uri,
-            self.s3_config.as_ref().filter(|_| uri.starts_with("s3://")),
-            &self.opendal_config,
-        )?;
+        let s3 = self
+            .s3_config
+            .as_ref()
+            .filter(|_| remote.as_ref().is_some_and(|url| url.scheme() == "s3"));
+        let input = InputFile::open(uri, s3, &self.opendal_config)?;
         let size = input
             .operator
             .stat(&input.opendal_path)
@@ -304,8 +308,12 @@ mod tests {
         let mut resolver = MediaResolver {
             document: "/runs/trajectory.json".into(),
             remote_media: Some(Arc::new(|uri| match uri {
-                "s3://images/frame.png" => Ok(vec![1, 2]),
-                "https://example.org/audio?token=test" => Ok(vec![3]),
+                "s3://images/frame.png" => Ok(Some(vec![1, 2])),
+                "https://example.org/audio?token=test" => Ok(Some(vec![3])),
+                "gs://images/frame.png"
+                | "az://container/frame.png"
+                | "custom://bucket/frame.png" => Ok(Some(vec![4])),
+                "gcs://unloaded/frame.png" => Ok(None),
                 _ => Err(Error::message("unexpected host read")),
             })),
             s3_config: None,
@@ -319,12 +327,22 @@ mod tests {
         let signed = "https://example.org/audio?token=test";
         assert_eq!(resolver.read(signed).await.unwrap(), [3]);
         assert_eq!(resolver.read("data:image/png,%FF").await.unwrap(), [255]);
+        for reference in [
+            "gs://images/frame.png",
+            "az://container/frame.png",
+            "custom://bucket/frame.png",
+        ] {
+            let uri = resolve_uri(&resolver.document, reference).unwrap();
+            assert_eq!(resolver.read(&uri).await.unwrap(), [4]);
+        }
+        let error = resolver.read("gcs://unloaded/frame.png").await.unwrap_err();
+        assert!(error.to_string().contains("filesystem extension"));
         let snapshot = resolver.metrics.snapshot();
-        assert_eq!(snapshot.bytes_read, 3);
-        assert_eq!(snapshot.total_bytes, 3);
+        assert_eq!(snapshot.bytes_read, 6);
+        assert_eq!(snapshot.total_bytes, 6);
         resolver.remote_media = None;
         let error = resolver.read(signed).await.unwrap_err().to_string();
-        assert!(error.contains("httpfs") && !error.contains("token=test"));
+        assert!(error.contains("filesystem extension") && !error.contains("token=test"));
     }
 
     #[test]
@@ -344,6 +362,8 @@ mod tests {
         for path in [
             "file:///etc/passwd",
             "s3://other/image.png",
+            "gs://bucket/image.png",
+            "az://bucket/image.png",
             "https://other/image.png",
         ] {
             assert!(resolve_uri("s3://bucket/run/t.json", path).is_err());

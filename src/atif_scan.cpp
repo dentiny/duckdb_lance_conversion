@@ -29,6 +29,12 @@ void ReadMedia(void *state, const char *uri, LanceAtifMediaBuffer *buffer) noexc
 		if (!context) {
 			throw IOException("ATIF media connection closed");
 		}
+		// A missing provider can fall back to OpenDAL. Never retry an actual
+		// DuckDB read failure with a different set of credentials.
+		string extension;
+		if (FileSystem::IsRemoteFile(uri, extension) && !context->db->ExtensionIsLoaded(extension)) {
+			return;
+		}
 		auto &fs = FileSystem::GetFileSystem(*context);
 		auto file = fs.OpenFile(uri, FileFlags::FILE_FLAGS_READ);
 		auto size = file->GetFileSize();
@@ -67,15 +73,12 @@ unique_ptr<FunctionData> BindAtif(ClientContext &context, TableFunctionBindInput
 
 	auto opendal_config = ReadOpendalConfig(context);
 	SourceStreamFactory *factory = nullptr;
-	// Preserve the standalone OpenDAL path when httpfs isn't installed/loaded.
 	LanceAtifMediaReader media {};
-	if (context.db->ExtensionIsLoaded("httpfs")) {
-		media.context = new MediaContext(context.shared_from_this());
-		media.read = ReadMedia;
-		media.destroy = [](void *state) {
-			delete static_cast<MediaContext *>(state);
-		};
-	}
+	media.context = new MediaContext(context.shared_from_this());
+	media.read = ReadMedia;
+	media.destroy = [](void *state) {
+		delete static_cast<MediaContext *>(state);
+	};
 	ThrowIfLanceError(lance_atif_open(path.c_str(), format.empty() ? nullptr : format.c_str(),
 	                                  s3 ? &s3->config : nullptr, &opendal_config, media, &factory),
 	                  "ATIF reader");

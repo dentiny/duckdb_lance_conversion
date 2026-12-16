@@ -171,6 +171,7 @@ char *lance_warc_open(const char *path, const char *index_path, const struct Lan
                       struct SourceStreamFactory **output);
 // Ownership of context transfers to lance_atif_open, including on error.
 // read fills a Rust-owned buffer synchronously and must not retain it.
+// Leave it untouched for OpenDAL fallback. A zero-size allocation is a successful empty read.
 struct LanceAtifMediaBuffer;
 struct LanceAtifMediaReader {
 	void *context;
