@@ -94,8 +94,7 @@ impl AtifSource {
                         url.scheme()
                     ))));
                 }
-                let s3 = self.s3_config.as_ref().filter(|_| url.scheme() == "s3");
-                InputFile::open(url.as_str(), s3, &self.opendal_config)
+                InputFile::open(url.as_str(), self.s3_config.as_ref(), &self.opendal_config)
             }
             Ok(_) if !std::path::Path::new(uri).is_absolute() => {
                 return Err(media_error(Error::message("unsupported ATIF media URI")))
