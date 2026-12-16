@@ -12,7 +12,7 @@ updates:
       - dependency-name: "parquet"
       # ATIF and XML dependencies are updated manually.
       - dependency-name: "atif-arrow"
-      - dependency-name: "atif-io"
+      - dependency-name: "open-arrow-access"
       - dependency-name: "xml-arrow"
     groups:
       rust-dependencies:

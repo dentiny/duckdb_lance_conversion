@@ -1,27 +1,74 @@
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
-use atif_io::{InputFormat, TrajectoryReader};
-use futures::{StreamExt, TryStreamExt};
+use arrow_array::RecordBatch;
+use arrow_schema::{DataType, FieldRef, SchemaRef};
+use futures::StreamExt;
+use open_arrow_access::{
+    self as access,
+    decompression::{gzip::Gzip, DecompressionLayer},
+    file_format::atif::{AtifAccessor, AtifFormat, AtifMediaLayer},
+    layers::ParallelReadLayer,
+    Accessor, AccessorExt, ByteAccessor, ReadRequest,
+};
 
-use super::{decompressed_input, is_gzipped, read_object, BatchSource, BatchStream, ReadMetrics};
+use super::{is_gzipped, BatchSource, BatchStream, ReadMetrics};
+use crate::atif::{StoragePolicy, SOURCE_TYPE, STORAGE_POLICY};
 use crate::storage::InputFile;
 use crate::{Error, OpendalConfig, Result, S3StorageConfig};
 
-// Each row holds a whole trajectory, including its raw JSON, so batches are
-// bounded by row count much more tightly than for flat sources.
+mod bytes;
+use bytes::AtifBytes;
+
 const BATCH_SIZE: usize = 256;
-mod media;
-use media::MediaResolver;
 
 pub fn atif_schema() -> SchemaRef {
-    media::embedded_schema()
+    fn embedded_field(field: &FieldRef, path: &str) -> FieldRef {
+        let policy = match path {
+            "steps.message.text" | "steps.observation.results.content.text" => {
+                Some(StoragePolicy::Text)
+            }
+            "steps.message.source.path" | "steps.observation.results.content.source.path" => {
+                Some(StoragePolicy::Blob)
+            }
+            _ => None,
+        };
+        let data_type = match field.data_type() {
+            _ if policy == Some(StoragePolicy::Blob) => DataType::LargeBinary,
+            DataType::Struct(fields) => DataType::Struct(
+                fields
+                    .iter()
+                    .map(|child| embedded_field(child, &format!("{path}.{}", child.name())))
+                    .collect(),
+            ),
+            DataType::List(item) => DataType::List(embedded_field(item, path)),
+            other => other.clone(),
+        };
+        let mut field = field.as_ref().clone().with_data_type(data_type);
+        if let Some(policy) = policy {
+            field
+                .metadata_mut()
+                .insert(SOURCE_TYPE.into(), "atif".into());
+            field
+                .metadata_mut()
+                .insert(STORAGE_POLICY.into(), policy.as_str().into());
+        }
+        Arc::new(field)
+    }
+    let mut schema = atif_arrow::trajectory_schema().as_ref().clone();
+    schema.fields = schema
+        .fields
+        .iter()
+        .map(|field| embedded_field(field, field.name()))
+        .collect();
+    schema.metadata.insert(SOURCE_TYPE.into(), "atif".into());
+    Arc::new(schema)
 }
 
 /// `json` holds one trajectory and `jsonl` or `ndjson` one per line. Without
 /// an explicit format, the file extension decides, looking past a `.gz` suffix.
-fn input_format(path: &str, format: Option<&str>) -> Result<InputFormat> {
+fn input_format(path: &str, format: Option<&str>) -> Result<AtifFormat> {
     let format = format
         .or_else(|| {
             let mut path = Path::new(path);
@@ -33,8 +80,8 @@ fn input_format(path: &str, format: Option<&str>) -> Result<InputFormat> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match format.as_str() {
-        "json" => Ok(InputFormat::Json),
-        "jsonl" | "ndjson" => Ok(InputFormat::JsonLines),
+        "json" => Ok(AtifFormat::Json),
+        "jsonl" | "ndjson" => Ok(AtifFormat::JsonLines),
         _ => Err(Error::message(format!(
             "unsupported ATIF format '{format}' for '{path}'; set format to 'json' or 'jsonl'"
         ))),
@@ -100,65 +147,64 @@ impl BatchSource for AtifSource {
         let input = InputFile::open(&self.path, self.s3_config.as_ref(), &self.opendal_config)?;
         let format = input_format(&input.opendal_path, self.format.as_deref())?;
         let full_schema = atif_schema();
-        let projection = self.projection.filter(|projection| !projection.is_empty());
-        let schema = match &projection {
-            Some(projection) => Arc::new(full_schema.project(projection)?),
-            None => full_schema.clone(),
+        let mut request = ReadRequest::new(input.uri.clone());
+        let schema = match self.projection.as_deref().filter(|cols| !cols.is_empty()) {
+            Some(columns) => {
+                let projected = full_schema.project(columns)?;
+                request = request
+                    .with_projection(projected.fields().iter().map(|field| field.name().clone()));
+                Arc::new(projected)
+            }
+            None => full_schema,
         };
-        let size = input
-            .operator
-            .stat(&input.opendal_path)
-            .await?
-            .content_length();
-        self.metrics.set_total_bytes(size);
-        let reader = read_object(
-            &input.operator,
-            &input.opendal_path,
-            size,
-            self.metrics.clone(),
-        )
-        .await?;
-        let reader = decompressed_input(reader, is_gzipped(&input.opendal_path));
-        let media_index = full_schema.index_of("steps")?;
-        let needs_media = projection
-            .as_ref()
-            .is_none_or(|columns| columns.contains(&media_index));
-        // One full document per batch when media is projected. Avoid buffering
-        // hundreds of MB-scale trajectories in the parser's parallel queue.
-        let batch_size = if needs_media { 1 } else { BATCH_SIZE };
-        let reader = TrajectoryReader::new(reader, format, batch_size, Some(input.uri.clone()))
-            .map_err(|error| Error::message(format!("ATIF reader: {error}")))?;
-        let resolver = Arc::new(MediaResolver {
-            document: input.uri,
-            remote_media: self.remote_media,
-            s3_config: self.s3_config,
-            opendal_config: self.opendal_config,
-            metrics: self.metrics,
-        });
-        let parallelism = if needs_media {
-            1
+        let steps = schema.index_of("steps").ok();
+        let gzip = is_gzipped(&input.opendal_path);
+        let document = AtifBytes::Document(input, self.metrics.clone());
+        let bytes: Arc<dyn ByteAccessor> = if gzip {
+            Arc::new(document.layer(DecompressionLayer::new(Gzip)))
         } else {
-            std::thread::available_parallelism().map_or(1, usize::from)
+            Arc::new(document)
         };
-        let output_schema = schema.clone();
-        let batches = reader
-            .into_parallel_stream(parallelism)
-            .map_err(|error| Error::message(format!("ATIF read error: {error}")))
-            .then(move |batch| {
-                let resolver = resolver.clone();
-                let projection = projection.clone();
-                let schema = output_schema.clone();
-                async move {
-                    let batch = batch?;
-                    let batch = match projection {
-                        Some(columns) => batch.project(&columns)?,
-                        None => batch,
-                    };
-                    resolver.resolve(batch, schema).await
-                }
-            });
+        let source = AtifAccessor::new(bytes, format);
+        let reader = if steps.is_some() {
+            // Bound live media to a single trajectory.
+            source
+                .layer(AtifMediaLayer::new(AtifBytes::Media(Box::new(self))))
+                .open(request.with_batch_size(NonZeroUsize::MIN))
+                .await
+        } else {
+            let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+            source
+                .layer(ParallelReadLayer::new(threads, NonZeroUsize::MIN))
+                .open(request.with_batch_size(NonZeroUsize::new(BATCH_SIZE).unwrap()))
+                .await
+        }
+        .map_err(read_error)?;
+
+        let output = schema.clone();
+        let batches = access::into_stream(reader).map(move |batch| -> Result<RecordBatch> {
+            let (_, mut columns, _) = batch.map_err(read_error)?.into_parts();
+            // Arrow reuses the payload buffers while applying Lance field metadata.
+            if let Some(index) = steps {
+                columns[index] =
+                    arrow_cast::cast(&columns[index], output.field(index).data_type())?;
+            }
+            Ok(RecordBatch::try_new(output.clone(), columns)?)
+        });
         Ok((schema, Box::pin(batches)))
     }
+}
+
+fn read_error(error: access::Error) -> Error {
+    let kind = if error.operation() == "atif_media" {
+        "ATIF media"
+    } else {
+        "ATIF read error"
+    };
+    // OpenDAL keeps the storage diagnostic in the error chain. In particular,
+    // missing trajectories must still surface as "entity not found" to DuckDB.
+    let error = anyhow::Error::new(error);
+    Error::message(format!("{kind}: {error:#}"))
 }
 
 #[cfg(test)]
@@ -167,6 +213,7 @@ mod tests {
 
     use super::super::test_util::gzip;
     use super::*;
+    use futures::TryStreamExt;
 
     const DOCUMENT: &str = r#"{"schema_version":"ATIF-v1.8","agent":{"name":"test","version":"1"},"steps":[{"step_id":1,"source":"user","message":"hello"}]}"#;
 
@@ -183,27 +230,27 @@ mod tests {
     fn infers_format_from_extension() {
         assert!(matches!(
             input_format("a/trajectory.JSON", None).unwrap(),
-            InputFormat::Json
+            AtifFormat::Json
         ));
         assert!(matches!(
             input_format("a/trajectories.jsonl", None).unwrap(),
-            InputFormat::JsonLines
+            AtifFormat::JsonLines
         ));
         assert!(matches!(
             input_format("a/trajectories.txt", Some("ndjson")).unwrap(),
-            InputFormat::JsonLines
+            AtifFormat::JsonLines
         ));
         assert!(matches!(
             input_format("a/trajectory.json.GZ", None).unwrap(),
-            InputFormat::Json
+            AtifFormat::Json
         ));
         assert!(matches!(
             input_format("a/trajectories.ndjson.gz", None).unwrap(),
-            InputFormat::JsonLines
+            AtifFormat::JsonLines
         ));
         assert!(matches!(
             input_format("a/trajectories.gz", Some("jsonl")).unwrap(),
-            InputFormat::JsonLines
+            AtifFormat::JsonLines
         ));
         for (path, format) in [
             ("a/trajectories.txt", None),
@@ -276,6 +323,41 @@ mod tests {
         assert_eq!(indices, vec![1, 2]);
         let snapshot = metrics.snapshot();
         assert_eq!(snapshot.bytes_read, snapshot.total_bytes);
+    }
+
+    #[tokio::test]
+    async fn remote_media_reaches_the_host_only_when_steps_are_projected() {
+        use arrow_array::cast::AsArray;
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/data/trajectory_remote.json");
+        let mut source = AtifSource::new(path.to_string_lossy());
+        source.remote_media = Some(Arc::new(|_| panic!("unexpected media I/O")));
+        let (_, stream) = source
+            .with_projection(vec![atif_schema().index_of("trajectory_id").unwrap()])
+            .open()
+            .await
+            .unwrap();
+        assert_eq!(stream.try_collect::<Vec<_>>().await.unwrap().len(), 1);
+
+        let mut source = AtifSource::new(path.to_string_lossy());
+        let metrics = source.metrics.clone();
+        source.remote_media = Some(Arc::new(|uri| {
+            assert_eq!(uri, "gs://images/frame.png");
+            Ok(Some(vec![0, 255]))
+        }));
+        let (_, mut stream) = source.open().await.unwrap();
+        let batch = stream.try_next().await.unwrap().unwrap();
+        let steps = batch["steps"].as_list::<i32>().value(0);
+        let parts = steps.as_struct()["message"].as_list::<i32>().value(0);
+        assert_eq!(
+            parts.as_struct()["source"].as_struct()["path"]
+                .as_binary::<i64>()
+                .value(0),
+            &[0, 255]
+        );
+        let progress = metrics.snapshot();
+        assert_eq!(progress.bytes_read, path.metadata().unwrap().len() + 2);
+        assert_eq!(progress.total_bytes, progress.bytes_read);
     }
 
     #[tokio::test]

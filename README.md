@@ -228,7 +228,7 @@ TO 's3://bucket/datasets/archive.lance' (FORMAT LANCE);
 
 `read_atif` reads [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
 v1.0–v1.8 agent trajectories through
-[atif-arrow](https://github.com/dentiny/atif-arrow). Each trajectory becomes
+[Open Arrow Access](https://github.com/dentiny/open-arrow-access) and its ATIF media layer. Each trajectory becomes
 one row with a fixed schema: `agent` is a struct, `steps` is a list of structs,
 dynamic JSON values are JSON text, and `raw_json` keeps the original document.
 `source_uri` and `source_record_index` record where each row came from.
