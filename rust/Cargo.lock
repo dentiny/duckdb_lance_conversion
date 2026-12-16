@@ -329,6 +329,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "astral-tokio-tar"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "821ed36daf7c40d00a7b62759f9833fb279fb7c87dd989ec0a4d626dcd8d1dca"
+dependencies = [
+ "futures-core",
+ "libc",
+ "portable-atomic",
+ "rustc-hash",
+ "rustix",
+ "tokio",
+ "tokio-stream",
+ "zerocopy",
+]
+
+[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -413,20 +429,6 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "time",
-]
-
-[[package]]
-name = "atif-io"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0962aa715be1ed0e4d1ef3256527c97ed887e5b5e9a83f88065cf1637022d84"
-dependencies = [
- "arrow-array",
- "async-compression",
- "atif-arrow",
- "futures",
- "opendal",
- "tokio",
 ]
 
 [[package]]
@@ -1849,6 +1851,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2318,6 +2330,12 @@ name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "humantime"
@@ -2946,8 +2964,6 @@ dependencies = [
  "arrow-select",
  "async-trait",
  "atif-arrow",
- "atif-io",
- "base64 0.23.1",
  "bytes",
  "datafusion-physical-plan",
  "flate2",
@@ -2959,6 +2975,7 @@ dependencies = [
  "lance-linalg",
  "object_store 0.14.2",
  "object_store_opendal",
+ "open-arrow-access",
  "opendal",
  "opendal-http-transport-reqwest",
  "parquet",
@@ -4015,6 +4032,142 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "269bca4c2591a28585d6bf10d9ed0332b7d76900a1b02bec41bdc3a2cdcda107"
 
 [[package]]
+name = "open-arrow-access"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8b63ce099e4c708e0cd29d607ddcde7a4ad8a241d717649204943ce16b42fd4"
+dependencies = [
+ "arrow-schema",
+ "futures",
+ "open-arrow-access-core",
+ "open-arrow-access-dataset",
+ "open-arrow-access-decompression",
+ "open-arrow-access-file-format",
+ "open-arrow-access-layers",
+ "open-arrow-access-service",
+ "open-arrow-access-storage",
+]
+
+[[package]]
+name = "open-arrow-access-core"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86e4ca5b3cda771f67e92dcc4d1c3d5bbfbb5d0b097784c2d88c443178627276"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "async-trait",
+ "bytes",
+ "futures",
+ "memchr",
+ "thiserror",
+]
+
+[[package]]
+name = "open-arrow-access-dataset"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c55fdb277b3378f89d647faeaccdeec33946e1d107d4fea0cb7094305e6d628"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "futures",
+ "glob",
+ "open-arrow-access-core",
+ "open-arrow-access-decompression",
+ "open-arrow-access-file-format",
+ "percent-encoding",
+ "url",
+]
+
+[[package]]
+name = "open-arrow-access-decompression"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d44dd71ef648ababc5af6a4796a3496e770d4eeffd70c826c447f50f0fe979a8"
+dependencies = [
+ "astral-tokio-tar",
+ "async-compression",
+ "futures",
+ "open-arrow-access-core",
+ "tar",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "open-arrow-access-file-format"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e99fc75145bd1efce232201294a14a7c2212b1ac0f2e6fea0f948d44e4bb4e7"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "atif-arrow",
+ "base64 0.23.1",
+ "futures",
+ "open-arrow-access-core",
+ "open-arrow-access-decompression",
+ "percent-encoding",
+ "url",
+]
+
+[[package]]
+name = "open-arrow-access-layers"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1a6b776771371e37a5a1f263bc336569b3428a86f2da036c82c42f316ef21cb"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "futures",
+ "open-arrow-access-core",
+ "tokio",
+]
+
+[[package]]
+name = "open-arrow-access-service"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75095f23735ea40a907f60b0afaad2d77c9667a03513f664293bea30e0fbd776"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "backon",
+ "futures",
+ "http",
+ "httpdate",
+ "open-arrow-access-core",
+ "open-arrow-access-dataset",
+ "open-arrow-access-file-format",
+ "open-arrow-access-storage",
+ "opendal",
+ "opendal-http-transport-reqwest",
+ "opendal-service-http",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "open-arrow-access-storage"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61a53ff8f775f615ad61928d85574c8c4a03a184b3e276eb6cbe8601de0d3582"
+dependencies = [
+ "futures",
+ "http",
+ "httpdate",
+ "indexmap 2.14.2",
+ "open-arrow-access-core",
+ "opendal",
+ "opendal-layer-observe-metrics-common",
+ "tokio",
+]
+
+[[package]]
 name = "opendal"
 version = "0.59.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4068,6 +4221,17 @@ dependencies = [
  "http-body",
  "opendal-core",
  "reqwest 0.13.5",
+]
+
+[[package]]
+name = "opendal-layer-observe-metrics-common"
+version = "0.59.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b816318891a6a4492c4c9c5a0304c56d511eeee313bff45148ccafc7a16ec349"
+dependencies = [
+ "futures",
+ "http",
+ "opendal-core",
 ]
 
 [[package]]
@@ -5635,6 +5799,16 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
 
 [[package]]
 name = "tempfile"
