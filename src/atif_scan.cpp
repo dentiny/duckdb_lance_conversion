@@ -9,11 +9,35 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <cstring>
+
 namespace duckdb {
 namespace {
+
+// A prepared scan can outlive its connection. Lock the weak reference only
+// while DuckDB resolves the file and applies secrets scoped to this URI.
+using MediaContext = weak_ptr<ClientContext>;
+
+void ReadMedia(ClientContext &context, const char *uri, LanceAtifMediaBuffer *buffer) {
+	// A missing provider can fall back to OpenDAL. Never retry an actual
+	// DuckDB read failure with a different set of credentials.
+	string extension;
+	if (FileSystem::IsRemoteFile(uri, extension) && !context.db->ExtensionIsLoaded(extension)) {
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto file = fs.OpenFile(uri, FileFlags::FILE_FLAGS_READ);
+	auto size = file->GetFileSize();
+	auto data = lance_atif_media_buffer(buffer, size);
+	if (data && size) {
+		file->Read(data, size, 0);
+	}
+}
 
 unique_ptr<FunctionData> BindAtif(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
@@ -38,8 +62,27 @@ unique_ptr<FunctionData> BindAtif(ClientContext &context, TableFunctionBindInput
 
 	auto opendal_config = ReadOpendalConfig(context);
 	SourceStreamFactory *factory = nullptr;
+	LanceAtifMediaReader media {};
+	media.context = new MediaContext(context.shared_from_this());
+	media.read = [](void *state, const char *uri, LanceAtifMediaBuffer *buffer) noexcept {
+		auto client = static_cast<MediaContext *>(state)->lock();
+		if (!client) {
+			return lance_atif_media_error(buffer, "ATIF media connection closed");
+		}
+		// DuckDB I/O exceptions must not unwind into Rust.
+		try {
+			ReadMedia(*client, uri, buffer);
+		} catch (const std::exception &ex) {
+			lance_atif_media_error(buffer, std::strchr(uri, '?') ? "Failed to read signed media URL" : ex.what());
+		} catch (...) {
+			lance_atif_media_error(buffer, "DuckDB media read failed");
+		}
+	};
+	media.destroy = [](void *state) {
+		delete static_cast<MediaContext *>(state);
+	};
 	ThrowIfLanceError(lance_atif_open(path.c_str(), format.empty() ? nullptr : format.c_str(),
-	                                  s3 ? &s3->config : nullptr, &opendal_config, &factory),
+	                                  s3 ? &s3->config : nullptr, &opendal_config, media, &factory),
 	                  "ATIF reader");
 	return BindSourceStream(context, factory, return_types, names);
 }
