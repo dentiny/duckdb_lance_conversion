@@ -725,12 +725,61 @@ pub unsafe extern "C" fn lance_warc_open(
     })
 }
 
+#[repr(C)]
+pub struct LanceAtifMediaReader {
+    context: *mut std::ffi::c_void,
+    read: Option<
+        unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char, *mut LanceAtifMediaBuffer),
+    >,
+    destroy: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+}
+
+// SAFETY: the host supplies a thread-safe weak reference, locked per read.
+// The final Arc releases it only once all blocking reads have returned.
+unsafe impl Send for LanceAtifMediaReader {}
+unsafe impl Sync for LanceAtifMediaReader {}
+
+impl Drop for LanceAtifMediaReader {
+    fn drop(&mut self) {
+        if let Some(destroy) = self.destroy {
+            unsafe { destroy(self.context) }
+        }
+    }
+}
+
+pub struct LanceAtifMediaBuffer(Result<Vec<u8>>);
+
+#[no_mangle]
+pub unsafe extern "C" fn lance_atif_media_buffer(
+    buffer: *mut LanceAtifMediaBuffer,
+    size: usize,
+) -> *mut u8 {
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(size).is_err() {
+        (*buffer).0 = Err(Error::message("cannot allocate ATIF media buffer"));
+        return ptr::null_mut();
+    }
+    bytes.resize(size, 0);
+    let data = bytes.as_mut_ptr();
+    (*buffer).0 = Ok(bytes);
+    data
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn lance_atif_media_error(
+    buffer: *mut LanceAtifMediaBuffer,
+    message: *const c_char,
+) {
+    (*buffer).0 = Err(Error::message(CStr::from_ptr(message).to_string_lossy()));
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn lance_atif_open(
     path: *const c_char,
     format: *const c_char,
     s3: *const LanceS3Config,
     opendal_config: *const OpendalConfig,
+    media: LanceAtifMediaReader,
     output: *mut *mut SourceStreamFactory,
 ) -> *mut c_char {
     call(|| {
@@ -742,11 +791,21 @@ pub unsafe extern "C" fn lance_atif_open(
         let format = optional_string(format)?;
         let s3_config = s3_config(s3)?;
         let opendal_config = parse_opendal_config(opendal_config)?;
+        let media = Arc::new(media);
         let factory = SourceStreamFactory::new(atif_schema(), move |projection, metrics| {
             let mut source = AtifSource::new(&path)
                 .with_projection(projection)
                 .with_opendal_config(opendal_config)
                 .with_metrics(metrics);
+            if let Some(read) = media.read {
+                let media = media.clone();
+                source.remote_media = Some(Arc::new(move |uri| {
+                    let uri = CString::new(uri).map_err(|_| Error::message("invalid media URI"))?;
+                    let mut buffer = LanceAtifMediaBuffer(Ok(Vec::new()));
+                    unsafe { read(media.context, uri.as_ptr(), &mut buffer) };
+                    buffer.0
+                }));
+            }
             if let Some(format) = &format {
                 source = source.with_format(format);
             }

@@ -41,7 +41,10 @@ fn input_format(path: &str, format: Option<&str>) -> Result<InputFormat> {
     }
 }
 
+type RemoteMediaReader = Arc<dyn Fn(&str) -> Result<Vec<u8>> + Send + Sync>;
+
 pub struct AtifSource {
+    pub(crate) remote_media: Option<RemoteMediaReader>,
     path: String,
     format: Option<String>,
     s3_config: Option<S3StorageConfig>,
@@ -54,6 +57,7 @@ impl AtifSource {
     pub fn new(path: impl Into<String>) -> Self {
         Self {
             path: path.into(),
+            remote_media: None,
             format: None,
             s3_config: None,
             opendal_config: OpendalConfig::default(),
@@ -126,6 +130,7 @@ impl BatchSource for AtifSource {
             .map_err(|error| Error::message(format!("ATIF reader: {error}")))?;
         let resolver = Arc::new(MediaResolver {
             document: input.uri,
+            remote_media: self.remote_media,
             s3_config: self.s3_config,
             opendal_config: self.opendal_config,
             metrics: self.metrics,

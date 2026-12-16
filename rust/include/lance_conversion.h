@@ -169,10 +169,22 @@ char *lance_huggingface_open(const char *dataset, const char *config, const char
 char *lance_warc_open(const char *path, const char *index_path, const struct LanceS3Config *s3,
                       const struct LanceOpendalConfig *opendal_config, uint64_t max_read_parallelism,
                       struct SourceStreamFactory **output);
+// Ownership of context transfers to lance_atif_open, including on error.
+// read fills a Rust-owned buffer synchronously and must not retain it.
+struct LanceAtifMediaBuffer;
+struct LanceAtifMediaReader {
+	void *context;
+	void (*read)(void *, const char *, struct LanceAtifMediaBuffer *);
+	void (*destroy)(void *);
+};
+uint8_t *lance_atif_media_buffer(struct LanceAtifMediaBuffer *buffer, size_t size);
+void lance_atif_media_error(struct LanceAtifMediaBuffer *buffer, const char *message);
+
 // format is "json" or "jsonl"; NULL or empty infers it from the path extension.
 // Projected media references are always loaded into source.path as binary bytes.
 char *lance_atif_open(const char *path, const char *format, const struct LanceS3Config *s3,
-                      const struct LanceOpendalConfig *opendal_config, struct SourceStreamFactory **output);
+                      const struct LanceOpendalConfig *opendal_config, struct LanceAtifMediaReader media,
+                      struct SourceStreamFactory **output);
 // record_element is an absolute element path such as "/catalog/book"; each matching element becomes a row.
 // This infers the schema from the start of the file; later scans fail if they infer a different one.
 char *lance_xml_open(const char *path, const char *record_element, const struct LanceXmlOptions *options,

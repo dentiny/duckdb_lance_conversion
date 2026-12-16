@@ -9,11 +9,40 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <cstring>
+
 namespace duckdb {
 namespace {
+
+// A prepared scan can outlive its connection. Lock the weak reference only
+// while DuckDB resolves the file and applies secrets scoped to this URI.
+using MediaContext = weak_ptr<ClientContext>;
+
+void ReadMedia(void *state, const char *uri, LanceAtifMediaBuffer *buffer) noexcept {
+	try {
+		auto context = static_cast<MediaContext *>(state)->lock();
+		if (!context) {
+			throw IOException("ATIF media connection closed");
+		}
+		auto &fs = FileSystem::GetFileSystem(*context);
+		auto file = fs.OpenFile(uri, FileFlags::FILE_FLAGS_READ);
+		auto size = file->GetFileSize();
+		auto data = lance_atif_media_buffer(buffer, size);
+		if (data && size) {
+			file->Read(data, size, 0);
+		}
+	} catch (const std::exception &ex) {
+		// HTTP errors may include the full signed request URL.
+		lance_atif_media_error(buffer, std::strchr(uri, '?') ? "Failed to read signed media URL" : ex.what());
+	} catch (...) {
+		lance_atif_media_error(buffer, "DuckDB media read failed");
+	}
+}
 
 unique_ptr<FunctionData> BindAtif(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
@@ -38,8 +67,17 @@ unique_ptr<FunctionData> BindAtif(ClientContext &context, TableFunctionBindInput
 
 	auto opendal_config = ReadOpendalConfig(context);
 	SourceStreamFactory *factory = nullptr;
+	// Preserve the standalone OpenDAL path when httpfs isn't installed/loaded.
+	LanceAtifMediaReader media {};
+	if (context.db->ExtensionIsLoaded("httpfs")) {
+		media.context = new MediaContext(context.shared_from_this());
+		media.read = ReadMedia;
+		media.destroy = [](void *state) {
+			delete static_cast<MediaContext *>(state);
+		};
+	}
 	ThrowIfLanceError(lance_atif_open(path.c_str(), format.empty() ? nullptr : format.c_str(),
-	                                  s3 ? &s3->config : nullptr, &opendal_config, &factory),
+	                                  s3 ? &s3->config : nullptr, &opendal_config, media, &factory),
 	                  "ATIF reader");
 	return BindSourceStream(context, factory, return_types, names);
 }

@@ -139,6 +139,7 @@ fn decode_data_uri(uri: &str) -> Result<Vec<u8>> {
 
 pub(super) struct MediaResolver {
     pub document: String,
+    pub remote_media: Option<super::RemoteMediaReader>,
     pub s3_config: Option<S3StorageConfig>,
     pub opendal_config: OpendalConfig,
     pub metrics: Arc<ReadMetrics>,
@@ -148,6 +149,24 @@ impl MediaResolver {
     async fn read(&self, uri: &str) -> Result<Vec<u8>> {
         if uri.starts_with("data:") {
             return decode_data_uri(uri);
+        }
+        let http = uri.starts_with("http://") || uri.starts_with("https://");
+        if http || uri.starts_with("s3://") {
+            if let Some(read) = &self.remote_media {
+                let read = read.clone();
+                let uri = uri.to_owned();
+                let bytes = tokio::task::spawn_blocking(move || read(&uri))
+                    .await
+                    .map_err(|err| Error::message(format!("ATIF media task: {err}")))??;
+                self.metrics.add_total_bytes(bytes.len() as u64);
+                self.metrics.add_bytes_read(bytes.len());
+                return Ok(bytes);
+            }
+        }
+        if http && uri.contains('?') {
+            return Err(Error::message(
+                "HTTP media with a query string requires httpfs",
+            ));
         }
         let input = InputFile::open(
             uri,
@@ -228,10 +247,10 @@ impl MediaResolver {
                             let path = paths.value(index);
                             let uri =
                                 resolve_uri(&self.document, path).context("ATIF media URI")?;
-                            let payload = self
-                                .read(&uri)
-                                .await
-                                .context(format!("ATIF media {path}"))?;
+                            let payload = self.read(&uri).await.context(format!(
+                                "ATIF media {}",
+                                path.split('?').next().unwrap_or_default()
+                            ))?;
                             bytes.append_value(payload);
                         }
                     }
@@ -278,6 +297,34 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("unsupported ATIF content type: video"));
+    }
+
+    #[tokio::test]
+    async fn reads_remote_media_through_the_host_only_for_remote_uris() {
+        let mut resolver = MediaResolver {
+            document: "/runs/trajectory.json".into(),
+            remote_media: Some(Arc::new(|uri| match uri {
+                "s3://images/frame.png" => Ok(vec![1, 2]),
+                "https://example.org/audio?token=test" => Ok(vec![3]),
+                _ => Err(Error::message("unexpected host read")),
+            })),
+            s3_config: None,
+            opendal_config: OpendalConfig::default(),
+            metrics: Arc::new(ReadMetrics::default()),
+        };
+        assert_eq!(
+            resolver.read("s3://images/frame.png").await.unwrap(),
+            [1, 2]
+        );
+        let signed = "https://example.org/audio?token=test";
+        assert_eq!(resolver.read(signed).await.unwrap(), [3]);
+        assert_eq!(resolver.read("data:image/png,%FF").await.unwrap(), [255]);
+        let snapshot = resolver.metrics.snapshot();
+        assert_eq!(snapshot.bytes_read, 3);
+        assert_eq!(snapshot.total_bytes, 3);
+        resolver.remote_media = None;
+        let error = resolver.read(signed).await.unwrap_err().to_string();
+        assert!(error.contains("httpfs") && !error.contains("token=test"));
     }
 
     #[test]
